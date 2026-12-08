@@ -6,7 +6,6 @@ const app = express();
 app.use(cors());
 app.use(express.json());
 
-// Ensure malformed JSON payloads return the required response envelope
 app.use((err, req, res, next) => {
   if (err instanceof SyntaxError && err.status === 400 && 'body' in err) {
     return res.status(400).json({ data: null, error: 'Invalid JSON request body.' });
@@ -14,9 +13,21 @@ app.use((err, req, res, next) => {
   next(err);
 });
 
-const supabaseUrl = process.env.SUPABASE_URL;
-const supabaseKey = process.env.SUPABASE_KEY;
-const supabase = createClient(supabaseUrl, supabaseKey);
+const supabaseUrl =
+  process.env.SUPABASE_URL ||
+  process.env.NEXT_PUBLIC_SUPABASE_URL;
+
+const supabaseKey =
+  process.env.SUPABASE_KEY ||
+  process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
+  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+
+function getSupabase() {
+  if (!supabaseUrl || !supabaseKey) {
+    throw new Error('Missing SUPABASE_URL or SUPABASE_KEY in Vercel Environment Variables.');
+  }
+  return createClient(supabaseUrl, supabaseKey);
+}
 
 const US_STATES = new Set([
   'AL','AK','AZ','AR','CA','CO','CT','DE','FL','GA',
@@ -50,7 +61,6 @@ function parseDobToIso(dobStr) {
   if (!dobStr || typeof dobStr !== 'string') return null;
   const trimmed = dobStr.trim();
 
-  // Primary required format: MM/DD/YYYY
   const mdy = trimmed.match(/^(0?[1-9]|1[0-2])\/(0?[1-9]|[12][0-9]|3[01])\/(\d{4})$/);
   if (mdy) {
     const month = Number(mdy[1]);
@@ -68,7 +78,6 @@ function parseDobToIso(dobStr) {
     return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
   }
 
-  // Fallback format: YYYY-MM-DD
   const ymd = trimmed.match(/^(\d{4})-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$/);
   if (ymd) {
     const year = Number(ymd[1]);
@@ -249,14 +258,18 @@ function validatePatientPayload(body, isPartial = false) {
   return { errors, clean };
 }
 
-// Health check
 app.get('/', (req, res) => {
-  return sendResponse(res, 200, { status: 'ok', service: 'Patient Registration Voice AI API' });
+  return sendResponse(res, 200, {
+    status: 'ok',
+    service: 'Patient Registration Voice AI API',
+    has_url: Boolean(supabaseUrl),
+    has_key: Boolean(supabaseKey)
+  });
 });
 
-// GET /patients
 app.get('/patients', async (req, res) => {
   try {
+    const supabase = getSupabase();
     let query = supabase
       .from('patients')
       .select('*')
@@ -287,7 +300,6 @@ app.get('/patients', async (req, res) => {
   }
 });
 
-// GET /patients/:id
 app.get('/patients/:id', async (req, res) => {
   const { id } = req.params;
   if (!UUID_REGEX.test(id)) {
@@ -295,6 +307,7 @@ app.get('/patients/:id', async (req, res) => {
   }
 
   try {
+    const supabase = getSupabase();
     const { data, error } = await supabase
       .from('patients')
       .select('*')
@@ -311,7 +324,6 @@ app.get('/patients/:id', async (req, res) => {
   }
 });
 
-// POST /patients
 app.post('/patients', async (req, res) => {
   const { errors, clean } = validatePatientPayload(req.body || {}, false);
   if (errors.length > 0) {
@@ -319,6 +331,7 @@ app.post('/patients', async (req, res) => {
   }
 
   try {
+    const supabase = getSupabase();
     console.log('[PATIENT_CREATE_PAYLOAD]', JSON.stringify(clean));
     const { data, error } = await supabase
       .from('patients')
@@ -333,7 +346,6 @@ app.post('/patients', async (req, res) => {
   }
 });
 
-// PUT /patients/:id
 app.put('/patients/:id', async (req, res) => {
   const { id } = req.params;
   if (!UUID_REGEX.test(id)) {
@@ -349,6 +361,7 @@ app.put('/patients/:id', async (req, res) => {
   }
 
   try {
+    const supabase = getSupabase();
     const { data: existing } = await supabase
       .from('patients')
       .select('patient_id')
@@ -375,7 +388,6 @@ app.put('/patients/:id', async (req, res) => {
   }
 });
 
-// DELETE /patients/:id (Soft delete)
 app.delete('/patients/:id', async (req, res) => {
   const { id } = req.params;
   if (!UUID_REGEX.test(id)) {
@@ -383,6 +395,7 @@ app.delete('/patients/:id', async (req, res) => {
   }
 
   try {
+    const supabase = getSupabase();
     const { data: existing } = await supabase
       .from('patients')
       .select('patient_id')
@@ -408,9 +421,9 @@ app.delete('/patients/:id', async (req, res) => {
   }
 });
 
-// Vapi Voice Agent Webhook Integration
 app.post('/webhooks/vapi', async (req, res) => {
   try {
+    const supabase = getSupabase();
     const message = req.body?.message || {};
     if (message.type === 'end-of-call-report') {
       console.log('[VAPI_CALL_SUMMARY]', JSON.stringify({
